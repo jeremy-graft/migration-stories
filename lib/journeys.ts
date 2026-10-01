@@ -20,6 +20,13 @@ export interface JourneyMeta {
 }
 export interface JourneyDetail extends JourneyMeta {
   note: string;
+  /**
+   * How many individuals of this species have a path worth drawing, for "the
+   * river" view. Slightly fewer than were tracked: an animal that never left a
+   * 10 km home range collapses to a dot, so it is counted out rather than
+   * claimed as a line nobody can see.
+   */
+  riverCount: number;
   /** true when positions are displaced because the species is poached or persecuted */
   blurred?: boolean;
   // derived facts the journey page states in prose (all computed, never invented)
@@ -45,6 +52,16 @@ export interface JourneyDetail extends JourneyMeta {
 
 const dataDir = join(process.cwd(), "public", "data");
 let manifest: JourneyMeta[] | null = null;
+let riverIndex: Record<string, number> | null = null;
+
+/** slug -> number of tracked individuals, written by scripts/export-river.ts */
+function rivers(): Record<string, number> {
+  if (!riverIndex) {
+    const f = join(dataDir, "river", "index.json");
+    riverIndex = existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : {};
+  }
+  return riverIndex!;
+}
 
 export function allJourneys(): JourneyMeta[] {
   if (!manifest) manifest = JSON.parse(readFileSync(join(dataDir, "journeys.json"), "utf8"));
@@ -57,7 +74,7 @@ export function journeyBySlug(slug: string): JourneyDetail | undefined {
   const d = JSON.parse(readFileSync(f, "utf8"));
   const { pts, ...rest } = d; // drop the heavy point array — the client fetches it
   void pts;
-  return rest as JourneyDetail;
+  return { ...rest, riverCount: rivers()[slug] ?? 0 } as JourneyDetail;
 }
 
 /** display label: common name if we have one, else the scientific name */

@@ -50,6 +50,22 @@ const monthYear = (day: number) => {
   return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 };
 const lat = (v: number) => `${Math.abs(v).toFixed(0)}°${v < 0 ? "S" : "N"}`;
+
+// Plural of a common name, for the river caption ("848 tracked white storks").
+// Only ever applied to common names; a scientific name is left to the caller.
+const INVARIANT = new Set(["deer", "sheep", "moose", "elk", "salmon", "trout", "bison", "caribou", "grouse", "swine"]);
+function plural(s: string): string {
+  const parts = s.split(" ");
+  const last = parts[parts.length - 1].toLowerCase();
+  if (INVARIANT.has(last)) return s;
+  let p: string;
+  if (/(s|x|z|ch|sh)$/.test(last)) p = last + "es";
+  else if (/[^aeiou]y$/.test(last)) p = last.slice(0, -1) + "ies";
+  else if (/(?:[^f]f|fe)$/.test(last)) p = last.replace(/fe?$/, "ves");
+  else p = last + "s";
+  parts[parts.length - 1] = p;
+  return parts.join(" ");
+}
 function duration(days: number): string {
   if (days < 75) return `${days} days`;
   if (days < 365) return `${Math.round(days / 30.44)} months`;
@@ -121,7 +137,7 @@ export default async function JourneyPage({ params }: { params: Promise<{ slug: 
         {j.common ? <p className="pageSci">{j.sci}</p> : null}
       </header>
 
-      <Journey slug={slug} />
+      <Journey slug={slug} riverCount={j.riverCount} name={j.common ? plural(j.common) : "individuals"} />
 
       <p className="lede">{cap(human(j.note))}.</p>
 

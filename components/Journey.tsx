@@ -16,17 +16,18 @@ import { wrap, tcol, landTint, oceanTint, monthCoord, MONTHS } from "@/lib/earth
 
 interface Cam { lon: number; lat: number; span: number }
 
-export default function Journey({ slug }: { slug: string }) {
+export default function Journey({ slug, riverCount = 0, name }: { slug: string; riverCount?: number; name?: string }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const cvRef = useRef<HTMLCanvasElement>(null);
   const rbRef = useRef<HTMLCanvasElement>(null);
   const dateRef = useRef<HTMLSpanElement>(null);
   const tempRef = useRef<HTMLSpanElement>(null);
   const posRef = useRef<HTMLSpanElement>(null);
-  const api = useRef<{ replay: () => void; zoom: (f: number) => void; reset: () => void }>({
-    replay: () => {}, zoom: () => {}, reset: () => {},
+  const api = useRef<{ replay: () => void; zoom: (f: number) => void; reset: () => void; toggleRiver: () => void }>({
+    replay: () => {}, zoom: () => {}, reset: () => {}, toggleRiver: () => {},
   });
   const [moved, setMoved] = useState(false); // has the reader navigated away from the framing?
+  const [riverState, setRiverState] = useState({ on: false, loading: false, n: riverCount });
 
   useEffect(() => {
     const host = hostRef.current!, cv = cvRef.current!, rb = rbRef.current!;
@@ -46,6 +47,13 @@ export default function Journey({ slug }: { slug: string }) {
     let dots: number[][] = [], sea: number[][] = [];
     const seasonCv = document.createElement("canvas");
     const sctx = seasonCv.getContext("2d")!;
+    // The river: every tracked individual of this species, drawn faint behind the
+    // featured one. Plotted at the same camera as the Earth layer, so both share
+    // one transform while the reader pans.
+    const riverCv = document.createElement("canvas");
+    const rvctx = riverCv.getContext("2d")!;
+    let river: { n: number; cam: Cam & { lonSpan: number; latSpan: number }; tracks: number[][] } | null = null;
+    let riverOn = false, riverLoading = false;
     let RW = 0; const RH = 56;
     let prog = 0, playing = false, last = 0;
     const DRAW = 8;
@@ -83,8 +91,36 @@ export default function Journey({ slug }: { slug: string }) {
       if (!W2 || !H2) return false;
       cv.width = W2 * dpr; cv.height = H2 * dpr; cv.style.width = W2 + "px"; cv.style.height = H2 + "px";
       seasonCv.width = cv.width; seasonCv.height = cv.height;
+      riverCv.width = cv.width; riverCv.height = cv.height;
       RW = rb.clientWidth; rb.width = RW * dpr; rb.height = RH * dpr;
       return true;
+    }
+
+    /** plot every individual of the species, faint, at the CURRENT camera */
+    function buildRiver() {
+      rvctx.setTransform(dpr, 0, 0, dpr, 0, 0); rvctx.clearRect(0, 0, W2, H2);
+      if (!river || !riverOn) return;
+      // Faint enough that 700 of them read as one texture rather than 700 lines;
+      // more individuals means each one has to be quieter. Deliberately a cool
+      // neutral rather than a temperature colour: the river files carry no
+      // temperatures, so tinting them would assert something we never measured,
+      // and it leaves the warm end of the palette to the one animal we do know.
+      const a = Math.max(0.05, Math.min(0.3, 14 / Math.sqrt(river.n)));
+      rvctx.strokeStyle = `rgba(138, 183, 206, ${a})`;
+      rvctx.lineWidth = 0.8; rvctx.lineJoin = "round"; rvctx.lineCap = "round";
+      rvctx.beginPath();
+      for (const t of river.tracks) {
+        let started = false, prevX = 0;
+        for (let i = 0; i < t.length; i += 2) {
+          const lo = t[i] / 10, la = t[i + 1] / 10;
+          const x = px(lo), y = py(la);
+          // break the line where it wraps the dateline instead of drawing a streak
+          if (started && Math.abs(x - prevX) > W2 * 0.6) started = false;
+          if (!started) { rvctx.moveTo(x, y); started = true; } else rvctx.lineTo(x, y);
+          prevX = x;
+        }
+      }
+      rvctx.stroke();
     }
 
     /** plot the Earth at the CURRENT camera (the expensive path) */
@@ -109,12 +145,14 @@ export default function Journey({ slug }: { slug: string }) {
       seasonCam = { ...cam };
     }
 
-    /** cheap: reuse the cached Earth, transformed to the current camera */
+    /** cheap: reuse the cached layers, transformed to the current camera */
     function paintSeason() {
       if (!seasonCam) return;
+      // Both layers are plotted at seasonCam, so one transform serves both.
+      const layers = riverOn && river ? [seasonCv, riverCv] : [seasonCv];
       if (seasonCam.lon === cam.lon && seasonCam.lat === cam.lat && seasonCam.span === cam.span) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.drawImage(seasonCv, 0, 0, W2, H2);
+        for (const l of layers) ctx.drawImage(l, 0, 0, W2, H2);
         return;
       }
       const s = seasonCam.span / cam.span, p = ppd();
@@ -123,9 +161,11 @@ export default function Journey({ slug }: { slug: string }) {
       const pw = W2 * s;
       let ox = tx; while (ox > 0) ox -= pw;               // tile for the dateline wrap
       for (; ox < W2; ox += pw) {
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.translate(ox, ty); ctx.scale(s, s);
-        ctx.drawImage(seasonCv, 0, 0, W2, H2);
+        for (const l of layers) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.translate(ox, ty); ctx.scale(s, s);
+          ctx.drawImage(l, 0, 0, W2, H2);
+        }
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
@@ -208,7 +248,7 @@ export default function Journey({ slug }: { slug: string }) {
     /** redraw the Earth crisply once the reader stops moving */
     function scheduleSettle() {
       window.clearTimeout(settle);
-      settle = window.setTimeout(() => { if (!cancelled && track) { buildSeason(); render(); } }, 140);
+      settle = window.setTimeout(() => { if (!cancelled && track) { buildSeason(); buildRiver(); render(); } }, 140);
     }
 
     function loop(ts: number) {
@@ -318,7 +358,51 @@ export default function Journey({ slug }: { slug: string }) {
 
     api.current.replay = () => { if (!reduce) play(); };
     api.current.zoom = (f) => zoomAbout(f, W2 / 2, H2 / 2);
-    api.current.reset = () => { cam = { ...home }; setMoved(false); buildSeason(); render(); };
+    api.current.reset = () => { cam = { ...home }; setMoved(false); buildSeason(); buildRiver(); render(); };
+
+    /**
+     * Show or hide every other tracked individual of this species.
+     *
+     * Turning it on pulls the camera out to frame the whole population, because
+     * the point of the river is the shape the species makes, which is usually far
+     * larger than the one animal. Turning it off returns to that animal.
+     */
+    api.current.toggleRiver = async () => {
+      if (riverOn) {
+        riverOn = false;
+        setRiverState({ on: false, loading: false, n: river?.n ?? 0 });
+        cam = { ...home }; setMoved(false);
+        buildSeason(); buildRiver(); render();
+        return;
+      }
+      if (!river && !riverLoading) {
+        riverLoading = true;
+        setRiverState((s) => ({ ...s, loading: true }));
+        try {
+          const res = await fetch(`/data/river/${slug}.json`);
+          if (!res.ok) throw new Error(String(res.status));
+          river = await res.json();
+        } catch (e) {
+          console.error("river payload failed", e);
+          riverLoading = false;
+          setRiverState({ on: false, loading: false, n: 0 });
+          return;
+        }
+        riverLoading = false;
+      }
+      if (cancelled || !river) return;
+      riverOn = true;
+      setRiverState({ on: true, loading: false, n: river.n });
+      // frame the whole species, the same way a single journey is framed
+      const pad = 1.25, aspect = W2 / H2;
+      cam = {
+        lon: river.cam.lon,
+        lat: river.cam.lat,
+        span: Math.max(MIN_SPAN, Math.min(MAX_SPAN, Math.max(river.cam.lonSpan * pad, river.cam.latSpan * pad * aspect))),
+      };
+      clampCam(); setMoved(true);
+      buildSeason(); buildRiver(); render();
+    };
 
     Promise.all([
       fetch("/data/web.json").then((r) => r.json()),
@@ -344,10 +428,10 @@ export default function Journey({ slug }: { slug: string }) {
           if (!started) {
             started = true;
             cam = frameCamera(); home = { ...cam };
-            buildSeason();
+            buildSeason(); buildRiver();
             if (reduce) render(); else play();
           } else {
-            buildSeason(); render();
+            buildSeason(); buildRiver(); render();
           }
         };
         ro = new ResizeObserver(ensureReady);
@@ -393,13 +477,29 @@ export default function Journey({ slug }: { slug: string }) {
             <button className="mapCtlWide" onClick={() => api.current.reset()}>Fit journey</button>
           ) : null}
         </div>
+        {riverCount >= 3 ? (
+          <button
+            className={`riverBtn${riverState.on ? " riverBtn--on" : ""}`}
+            onClick={() => api.current.toggleRiver()}
+            aria-pressed={riverState.on}
+            disabled={riverState.loading}
+          >
+            {riverState.loading
+              ? "Loading…"
+              : riverState.on
+                ? "Show this one animal"
+                : `Show all ${riverCount.toLocaleString("en-US")} animals`}
+          </button>
+        ) : null}
       </div>
       <div className="ribbonRow">
         <canvas ref={rbRef} className="ribbonCv" />
         <button className="ghostBtn" onClick={() => api.current.replay()}>Replay</button>
       </div>
       <figcaption className="mapCap">
-        colour = temperature the animal moved through &middot; drag to pan, scroll to zoom
+        {riverState.on && riverState.n
+          ? `${riverState.n.toLocaleString("en-US")} tracked ${name || "individuals"}, with this one in colour`
+          : "colour = temperature the animal moved through · drag to pan, scroll to zoom"}
       </figcaption>
     </figure>
   );
