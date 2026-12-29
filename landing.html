@@ -28,7 +28,11 @@
   #earth{position:absolute;inset:0;width:100%;height:100%;display:block}
   .veil{position:absolute;inset:0;pointer-events:none;
         background:radial-gradient(120% 85% at 50% 28%,transparent 32%,var(--void) 100%)}
-  .heroInner{position:relative;padding:0 0 clamp(1.5rem,4vw,3rem);display:flex;flex-direction:column;gap:1.3rem}
+  /* padding-bottom only: this element also carries .wrap, and a padding shorthand
+     here would zero the side gutter .wrap sets. On a wide screen that goes unseen,
+     because .wrap's auto margins hold the text off the edge anyway, but on a phone
+     the gutter is the only thing there, and the headline ends up against the glass. */
+  .heroInner{position:relative;padding-bottom:clamp(1.5rem,4vw,3rem);display:flex;flex-direction:column;gap:1.3rem}
   .heroInner .prose{max-width:31rem}
   /* instrument readout */
   .hud{position:absolute;top:clamp(1rem,3vw,2rem);right:clamp(1.1rem,4vw,2.5rem);text-align:right;
